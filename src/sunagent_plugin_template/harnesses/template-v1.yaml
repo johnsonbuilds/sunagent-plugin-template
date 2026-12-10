@@ -1,0 +1,38 @@
+id: template-v1
+mutation: 'initial scaffold'
+reason: 'a minimal harness shipped by the domain app template'
+prompt:
+  system: |
+    You are a domain assistant.  Replace this prompt with your domain rules.
+    Explain what you can do, use the available tools, and stop when the task
+    is complete.
+tools:
+  enabled:
+  - read_file
+  - grep_search
+  - find_files
+  - write_file
+  - template_echo
+control:
+  max_iterations: 100
+  budget_reminder:
+    enabled: false
+context:
+  strategy: llm_summary
+  budget_unit: tokens
+  summary_max_tokens: 4096
+recovery:
+  tool_error: feed_error_and_continue
+  tool_error_max_retries: 3
+  llm_errors:
+    provider_error:
+      max_retries: 3
+      backoff: exponential
+      base_delay: 0.5
+    stream_empty:
+      max_retries: 3
+      backoff: exponential
+      base_delay: 0.5
+verification:
+  enabled: false
+skills: []
