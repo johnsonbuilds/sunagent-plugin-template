@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI
 
 from agent_runtime import storage
+from agent_runtime.model_catalog import ModelCatalogError
 from sunagent_host.http.app import create_app as host_create_app
 from sunagent_host.http.auth import (
     DEFAULT_USER,
@@ -198,8 +199,14 @@ def main() -> None:
         print(f"sunagent-plugin-template: authentication enabled "
               f"({type(auth).__name__})")
 
-    app = None if args.reload else create_app(
-        auth=auth, cors_origins=args.cors_origins)
+    try:
+        app = None if args.reload else create_app(
+            auth=auth, cors_origins=args.cors_origins)
+    except ModelCatalogError as exc:
+        print(f"sunagent-plugin-template: cannot start: {exc}",
+              file=sys.stderr)
+        raise SystemExit(1) from None
+
     try:
         asyncio.run(_serve(app, args.host, args.port, args.log_level,
                            args.reload))

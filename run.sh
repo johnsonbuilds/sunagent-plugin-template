@@ -56,6 +56,13 @@ is_running() {
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
+# The launcher forks before the app is built, so a config error (an unset
+# LLM_API_KEY, a bad model.json) exits after the fork returned.  Only a
+# listening port means the app actually started.
+port_is_open() {
+  (exec 3<>"/dev/tcp/$HOST/$PORT") 2>/dev/null
+}
+
 cmd_sync() {
   if ! has_uv; then
     echo "error: uv not found (https://github.com/astral-sh/uv)" >&2
@@ -138,6 +145,11 @@ cmd_start() {
   cmd_frontend || return 1
   sanitize_proxy_env
 
+  if port_is_open; then
+    echo "error: port $PORT is already in use; stop that process or set SUNAGENT_TEMPLATE_PORT" >&2
+    return 1
+  fi
+
   local args=(--host "$HOST" --port "$PORT")
   [[ -n "$harness" ]] && args+=(--harness "$harness")
   echo "starting at http://${HOST}:${PORT} ..."
@@ -150,13 +162,24 @@ cmd_start() {
   fi
   echo $! > "$PID_FILE"
 
-  sleep 1
-  if is_running; then
-    echo "started (PID: $(cat "$PID_FILE")), http://${HOST}:${PORT}"
+  local pid waited=0
+  pid="$(cat "$PID_FILE")"
+  while ! port_is_open && (( waited < 60 )) && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.25
+    waited=$((waited + 1))
+  done
+
+  if port_is_open; then
+    echo "started (PID: $pid), http://${HOST}:${PORT}"
     echo "log: $LOG_FILE"
     return 0
   fi
-  echo "error: failed to start; see $LOG_FILE" >&2
+
+  echo "error: failed to start (log: $LOG_FILE):" >&2
+  tail -n 3 "$LOG_FILE" >&2
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null
+  fi
   rm -f "$PID_FILE"
   return 1
 }
