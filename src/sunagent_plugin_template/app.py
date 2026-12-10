@@ -1,8 +1,14 @@
 """Composition root: the one place that decides what this app is.
 
 It assembles the generic host (sessions, turns, observation, workspace) with
-this domain's router and front end.  ``sunagent[host]`` is a dependency; do not
-copy ``sessions.py`` or ``turns.py`` into this project.
+this domain's board workflow, its own routes and the Next.js front end.
+``sunagent[host]`` is a dependency; do not copy ``sessions.py`` or ``turns.py``
+into this project.
+
+Replace ``create_domain_router`` with your domain commands.  The board, the
+restart action and the front end are the sample workflow: keep them if your
+domain needs a task board, or delete them together with ``board*.py``,
+``executor.py`` and ``console/routers.py``.
 """
 
 from __future__ import annotations
@@ -11,14 +17,15 @@ import argparse
 import asyncio
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI
-from fastapi.responses import FileResponse, HTMLResponse
 
+from agent_runtime import storage
 from sunagent_host.http.app import create_app as host_create_app
 from sunagent_host.http.auth import (
     DEFAULT_USER,
@@ -28,25 +35,18 @@ from sunagent_host.http.auth import (
     BearerToken,
     auth_warning,
 )
+from sunagent_host.inspect.workspace import WorkspaceBrowser
 from sunagent_host.sessions import SessionStore
 from sunagent_host.turns import TurnService
 
+from .board import BoardStore
+from .board_service import BoardService
+from .console.frontend import mount_frontend
+from .console.routers import create_board_router, create_restart_router
+
 _GRACEFUL_TIMEOUT = 10
-_PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-_FRONTEND_ROOT = _PACKAGE_ROOT / "frontend"
 
 _UNSET: Any = object()
-
-_BUILD_HINT = """<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Front end not built</title></head>
-<body style="font-family: system-ui; padding: 32px">
-<h1>Frontend missing</h1>
-<p>Put an <code>index.html</code> in <code>frontend/</code> or set
-<code>SUNAGENT_TEMPLATE_FRONTEND_DIR</code>.</p>
-</body>
-</html>
-"""
 
 
 def create_domain_router() -> APIRouter:
@@ -60,47 +60,72 @@ def create_domain_router() -> APIRouter:
     return router
 
 
-def mount_frontend(app: FastAPI, root: Path | str | None = None) -> None:
-    """Serve this domain's static UI.  A native app can skip this call."""
-    configured = os.getenv("SUNAGENT_TEMPLATE_FRONTEND_DIR")
-    frontend_root = Path(root or configured or _FRONTEND_ROOT).expanduser()
-    index = frontend_root / "index.html"
-
-    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
-    async def home() -> Any:
-        if index.is_file():
-            return FileResponse(index)
-        return HTMLResponse(_BUILD_HINT, status_code=503)
-
-
 def create_app(*, sessions: SessionStore | None = None,
+               board: BoardStore | None = None,
+               workspace: WorkspaceBrowser | None = None,
+               enable_executor: bool = True,
+               plugins: "tuple[Any, ...] | None" = None,
                auth: Any = _UNSET,
                cors_origins: Sequence[str] = (),
                frontend_root: Path | str | None = None) -> FastAPI:
-    """Build the domain app around the generic host."""
+    """Build the app: host routes + domain routes + board + the front end."""
     if sessions is None:
         sessions = SessionStore(default_origin="template")
     sessions.load()
-    turns = TurnService(sessions)
+    if board is None:
+        # Keep this app's board apart from any other domain app's board.
+        board = BoardStore(storage.state_dir() / "template")
+    board.load()
+
+    turns = TurnService(sessions, plugins=plugins)
+    service = BoardService(board, sessions, turns,
+                           enable_executor=enable_executor)
+    # The board reacts to host events; the host never imports the board.
+    turns.on_turn_finished(service.executor.wake)
+    turns.on_session_deleting(service.cancel_session)
+    turns.on_session_deleted(service.unlink_session)
+    turns.on_shutdown(service.executor.request_stop)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        service.start()
+        try:
+            yield
+        finally:
+            await service.stop()
 
     if auth is _UNSET:
         auth = BasicAuth.from_env()
 
     app = host_create_app(
         turns,
-        routers=[create_domain_router()],
+        routers=[create_domain_router(),
+                 create_board_router(service, turns),
+                 create_restart_router()],
+        lifespan=lifespan,
         auth=auth,
         cors_origins=cors_origins,
+        health_contributor=lambda: {
+            "tasks": len(board.list_all()),
+            "executor": service.executor.status(),
+        },
+        workspace=workspace,
     )
+    app.state.board = board
+    app.state.board_service = service
+    app.state.executor = service.executor
     mount_frontend(app, frontend_root)
     return app
 
 
-async def _serve(app: Any, host: str, port: int, log_level: str) -> None:
+async def _serve(app: Any, host: str, port: int, log_level: str,
+                 reload: bool) -> None:
     import uvicorn
 
-    config = uvicorn.Config(app, host=host, port=port, log_level=log_level,
-                            timeout_graceful_shutdown=_GRACEFUL_TIMEOUT)
+    config = uvicorn.Config(
+        "sunagent_plugin_template.app:create_app" if reload else app,
+        factory=reload, host=host, port=port, log_level=log_level,
+        timeout_graceful_shutdown=_GRACEFUL_TIMEOUT)
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     while not server.started and not task.done():
@@ -126,6 +151,8 @@ def main() -> None:
                         default=int(os.getenv("SUNAGENT_TEMPLATE_PORT",
                                               "8000")),
                         help="port to bind (default: 8000; 0 picks one)")
+    parser.add_argument("--reload", action="store_true",
+                        help="restart the server when the source changes")
     parser.add_argument("--log-level", default="info",
                         help="uvicorn log level (default: info)")
     parser.add_argument("--token", default=None,
@@ -141,6 +168,18 @@ def main() -> None:
     harness = args.harness or os.getenv("AGENT_RUNTIME_HARNESS")
     if harness:
         os.environ["AGENT_RUNTIME_HARNESS"] = harness
+        from agent_runtime.harness import HarnessError, resolve_harness
+        from agent_runtime.plugins import resolve_runtime_config
+        try:
+            runtime = resolve_runtime_config()
+            resolve_harness(harness, extra_dirs=runtime.harness_dirs)
+        except HarnessError as exc:
+            if args.harness:
+                parser.error(str(exc))
+            print(f"sunagent-plugin-template: AGENT_RUNTIME_HARNESS={harness!r} "
+                  f"unavailable ({exc}), falling back to the default harness",
+                  file=sys.stderr)
+            os.environ.pop("AGENT_RUNTIME_HARNESS", None)
 
     try:
         import uvicorn  # noqa: F401
@@ -159,9 +198,11 @@ def main() -> None:
         print(f"sunagent-plugin-template: authentication enabled "
               f"({type(auth).__name__})")
 
-    app = create_app(auth=auth, cors_origins=args.cors_origins)
+    app = None if args.reload else create_app(
+        auth=auth, cors_origins=args.cors_origins)
     try:
-        asyncio.run(_serve(app, args.host, args.port, args.log_level))
+        asyncio.run(_serve(app, args.host, args.port, args.log_level,
+                           args.reload))
     except KeyboardInterrupt:
         raise SystemExit(130)
 

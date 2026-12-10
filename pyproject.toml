@@ -1,7 +1,7 @@
 [project]
 name = "sunagent-plugin-template"
 version = "0.1.0"
-description = "Copy-paste scaffold for a new SunAgent domain app"
+description = "Copy-paste scaffold for a new SunAgent domain app with a web console"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

@@ -9,11 +9,14 @@
 #   ./run.sh status
 #   ./run.sh logs
 #   ./run.sh sync
+#   ./run.sh build-frontend
 #
 # Environment:
-#   SUNAGENT_TEMPLATE_HOST   bind address (default 127.0.0.1)
-#   SUNAGENT_TEMPLATE_PORT   port (default 8000)
-#   AGENT_RUNTIME_HARNESS    default harness
+#   SUNAGENT_TEMPLATE_HOST           bind address (default 127.0.0.1)
+#   SUNAGENT_TEMPLATE_PORT           port (default 8000)
+#   SUNAGENT_TEMPLATE_FRONTEND_DIR   serve this prebuilt UI instead of frontend/out
+#   SUNAGENT_TEMPLATE_SKIP_BUILD     set to 1 to skip the Next.js build
+#   AGENT_RUNTIME_HARNESS            default harness
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,6 +26,7 @@ HOST="${SUNAGENT_TEMPLATE_HOST:-127.0.0.1}"
 PORT="${SUNAGENT_TEMPLATE_PORT:-8000}"
 PID_FILE="$SCRIPT_DIR/.console.pid"
 LOG_FILE="$SCRIPT_DIR/console.log"
+FRONTEND_DIR="$SCRIPT_DIR/frontend"
 DEFAULT_HARNESS="${AGENT_RUNTIME_HARNESS:-}"
 
 has_uv() {
@@ -61,6 +65,44 @@ cmd_sync() {
   uv sync || { echo "error: uv sync failed" >&2; return 1; }
 }
 
+frontend_is_fresh() {
+  local index="$FRONTEND_DIR/out/index.html"
+  [[ -f "$index" ]] || return 1
+  local newer
+  newer="$(find "$FRONTEND_DIR/app" "$FRONTEND_DIR/components" \
+                "$FRONTEND_DIR/lib" "$FRONTEND_DIR/views" \
+                -newer "$index" -print -quit 2>/dev/null)"
+  [[ -z "$newer" ]]
+}
+
+cmd_frontend() {
+  if [[ -n "${SUNAGENT_TEMPLATE_FRONTEND_DIR:-}" ]]; then
+    echo "using prebuilt UI at $SUNAGENT_TEMPLATE_FRONTEND_DIR"
+    return 0
+  fi
+  if [[ "${SUNAGENT_TEMPLATE_SKIP_BUILD:-0}" == "1" ]]; then
+    echo "skipping frontend build (SUNAGENT_TEMPLATE_SKIP_BUILD=1)"
+    return 0
+  fi
+  if frontend_is_fresh; then
+    echo "frontend already built"
+    return 0
+  fi
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "error: npm not found; install Node.js to build frontend/, or set" >&2
+    echo "       SUNAGENT_TEMPLATE_FRONTEND_DIR to an existing static export" >&2
+    return 1
+  fi
+  if [[ ! -d "$FRONTEND_DIR/node_modules" ]]; then
+    echo "installing frontend dependencies (npm ci) ..."
+    ( cd "$FRONTEND_DIR" && npm ci ) || {
+      echo "error: npm ci failed" >&2; return 1; }
+  fi
+  echo "building frontend (npm run build) ..."
+  ( cd "$FRONTEND_DIR" && npm run build ) || {
+    echo "error: frontend build failed" >&2; return 1; }
+}
+
 cmd_start() {
   local harness="$DEFAULT_HARNESS"
   while [[ $# -gt 0 ]]; do
@@ -93,6 +135,7 @@ cmd_start() {
   fi
 
   cmd_sync || return 1
+  cmd_frontend || return 1
   sanitize_proxy_env
 
   local args=(--host "$HOST" --port "$PORT")
@@ -159,27 +202,31 @@ usage() {
   cat <<'EOF'
 usage: ./run.sh <command> [options]
 
-  start [--harness <harness>]    sync, then start in the background
+  start [--harness <harness>]    sync + build UI, then start in the background
   restart [--harness <harness>]  stop + start
   stop                           stop the app
   status                         show the running instance
   logs                           tail the log
   sync                           only run uv sync
+  build-frontend                 only build frontend/out
 
 environment:
-  SUNAGENT_TEMPLATE_HOST         bind address (default 127.0.0.1)
-  SUNAGENT_TEMPLATE_PORT         port (default 8000)
-  AGENT_RUNTIME_HARNESS          default harness
+  SUNAGENT_TEMPLATE_HOST           bind address (default 127.0.0.1)
+  SUNAGENT_TEMPLATE_PORT           port (default 8000)
+  SUNAGENT_TEMPLATE_FRONTEND_DIR   serve a prebuilt UI instead of frontend/out
+  SUNAGENT_TEMPLATE_SKIP_BUILD     set to 1 to skip the Next.js build
+  AGENT_RUNTIME_HARNESS            default harness
 EOF
 }
 
 case "${1:-}" in
-  start)   shift; cmd_start "$@" ;;
-  restart) shift; cmd_stop; cmd_start "$@" ;;
-  stop)    shift; cmd_stop "$@" ;;
-  status)  shift; cmd_status "$@" ;;
-  logs)    shift; cmd_logs "$@" ;;
-  sync)    shift; cmd_sync "$@" ;;
+  start)          shift; cmd_start "$@" ;;
+  restart)        shift; cmd_stop; cmd_start "$@" ;;
+  stop)           shift; cmd_stop "$@" ;;
+  status)         shift; cmd_status "$@" ;;
+  logs)           shift; cmd_logs "$@" ;;
+  sync)           shift; cmd_sync "$@" ;;
+  build-frontend) shift; cmd_frontend "$@" ;;
   -h|--help|help|"") usage ;;
   *) echo "error: unknown command '$1'" >&2; usage >&2; exit 1 ;;
 esac

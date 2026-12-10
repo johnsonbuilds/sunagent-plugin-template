@@ -1,11 +1,16 @@
 # sunagent-plugin-template
 
-A copy-paste scaffold for a new SunAgent **domain app**.
+A copy-paste scaffold for a new SunAgent **domain app** with a working web
+console.
 
 A domain app owns its UI, its workflow and its domain routes.  It does **not**
 own sessions, turns, the event stream or the observation index: those are the
 generic host, and they arrive as a dependency (`sunagent[host]`).  Do not copy
 `sunagent_host/sessions.py` or `turns.py` into your project.
+
+The scaffold ships the current console UI plus a sample task board, so
+`./run.sh start` serves a usable app from the first run.  Copy it, replace the
+example tool/harness/skill with your domain's, and change the frontend.
 
 ```
 your-app/
@@ -13,37 +18,65 @@ your-app/
   src/your_app/
     plugin.py                    # tools / harness dirs / skill dirs
     app.py                       # the composition root
-    harnesses/
-    skills/
-  frontend/                      # your UI: web, native, or nothing
+    harnesses/                   # example harness (replace it)
+    skills/                      # example skill (replace it)
+    board.py                     # sample: persistent task board
+    board_model.py               # sample: board data model
+    board_service.py             # sample: board workflow
+    executor.py                  # sample: serial task executor
+    console/
+      frontend.py                # serve the static Next.js export
+      routers.py                 # sample: board + restart routes
+  frontend/                      # the console UI (Next.js static export)
   run.sh
   tests/
 ```
 
-## Use it
-
-1. Copy this directory to a new folder.
-2. Rename `sunagent_plugin_template` (import path), `sunagent-plugin-template`
-   (distribution and script) and the `template` entry-point name.
-3. Replace `plugin.py`'s example tool with your domain tools.
-4. Replace `harnesses/template-v1.yaml` and `skills/example/`, or delete them.
-5. Replace `frontend/index.html`, or call `mount_frontend` with another root,
-   or remove the call for a native/headless app.
-6. Replace `create_domain_router()` with your domain commands.
-7. Update the `parent`/version in `pyproject.toml` and `uv.lock`.
-
 ## Run it
 
 ```bash
-uv sync
-./run.sh start                 # background, logs to console.log
-# or foreground
+./run.sh start                 # uv sync + build UI, then background
+./run.sh status
+./run.sh stop
+```
+
+`start` builds `frontend/out` with `npm ci` + `npm run build` when it is
+missing or stale.  Set `SUNAGENT_TEMPLATE_SKIP_BUILD=1` to skip the build, or
+`SUNAGENT_TEMPLATE_FRONTEND_DIR=/path/to/export` to serve a prebuilt UI.
+
+Foreground, with a random port:
+
+```bash
 uv run sunagent-plugin-template --port 0
 ```
+
+Open the printed URL.  The UI covers chat, the task board, workspace files,
+observation and settings; it talks to the host's `/api/sessions*`,
+`/api/observation*`, `/api/workspace*` and to the sample `/api/board*` routes.
 
 Set `SUNAGENT_HOST_AUTH_USER` and `SUNAGENT_HOST_AUTH_PASSWORD` in `.env`
 before exposing the port; Basic Auth is the browser default.  A native shell
 can use `--token <token>` (Bearer) and `--cors-origin tauri://localhost`.
+
+The sample board is stored at `state/template/board.json` under
+`SUNAGENT_ROOT`, separate from any other domain app's board.
+
+## Make it yours
+
+1. Copy this directory to a new folder.
+2. Rename `sunagent_plugin_template` (import path), `sunagent-plugin-template`
+   (distribution, script and frontend package name) and the `template`
+   entry-point name in `pyproject.toml`.
+3. Replace `plugin.py`'s example tool with your domain tools.
+4. Replace `harnesses/template-v1.yaml` and `skills/example/`, or delete them.
+5. Replace `create_domain_router()` in `app.py` with your domain commands.
+6. Change `frontend/` — the routes live in `frontend/lib/routes.ts`, the pages
+   in `frontend/views/`, and the shell in `frontend/components/shell/`.
+   Rebuild with `./run.sh build-frontend`.
+7. If your domain does not need a task board, delete `board*.py`,
+   `executor.py`, `console/routers.py`, the board calls in `app.py` and the
+   board pages in `frontend/`.
+8. Update the `parent`/version in `pyproject.toml` and `uv.lock`.
 
 ## The composition root
 
@@ -51,17 +84,23 @@ can use `--token <token>` (Bearer) and `--cors-origin tauri://localhost`.
 
 ```python
 turns = TurnService(sessions)
+service = BoardService(board, sessions, turns)
+turns.on_turn_finished(service.executor.wake)
+
 app = host_create_app(
     turns,
-    routers=[create_domain_router()],
-    auth=BasicAuth.from_env(),
+    routers=[create_domain_router(),
+             create_board_router(service, turns),
+             create_restart_router()],
+    lifespan=lifespan,
+    health_contributor=lambda: {"tasks": len(board.list_all())},
 )
 mount_frontend(app, "...")
 ```
 
 - `routers=[...]` adds domain commands to the host.
-- `lifespan=...` (optional) starts and stops your own workers.
-- `health_contributor=...` (optional) appends domain fields to `/api/health`.
+- `lifespan=...` starts and stops your own workers.
+- `health_contributor=...` appends domain fields to `/api/health`.
 - `sessions = SessionStore(default_origin="your-domain")` tags runs so the
   observation page can filter by app.
 
@@ -73,4 +112,12 @@ mounted. See `sunagent/docs/host-contract.md` for the stable contract.
 
 The host is pure Python.  Only `sunagent_host/http/` needs FastAPI/uvicorn, so
 a native app can either call this HTTP app (Bearer token + CORS origin) or use
-`TurnService` in-process and skip HTTP entirely.
+`TurnService` in-process and skip HTTP entirely.  In that case remove
+`mount_frontend` and the frontend build from `run.sh`.
+
+## Tests
+
+```bash
+uv run pytest
+cd frontend && npm run typecheck && npm run build
+```
