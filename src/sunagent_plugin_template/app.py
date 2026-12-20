@@ -25,7 +25,6 @@ from typing import Any
 from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI
 
-from agent_runtime import storage
 from agent_runtime.model_catalog import ModelCatalogError
 from sunagent_host.http.app import create_app as host_create_app
 from sunagent_host.http.auth import (
@@ -74,8 +73,9 @@ def create_app(*, sessions: SessionStore | None = None,
         sessions = SessionStore(default_origin="template")
     sessions.load()
     if board is None:
-        # Keep this app's board apart from any other domain app's board.
-        board = BoardStore(storage.state_dir() / "template")
+        # Use the shared runtime board (state/board.json) so an existing
+        # console's tasks carry over into this app.
+        board = BoardStore()
     board.load()
 
     turns = TurnService(sessions, plugins=plugins)

@@ -58,8 +58,7 @@ Set `SUNAGENT_HOST_AUTH_USER` and `SUNAGENT_HOST_AUTH_PASSWORD` in `.env`
 before exposing the port; Basic Auth is the browser default.  A native shell
 can use `--token <token>` (Bearer) and `--cors-origin tauri://localhost`.
 
-The sample board is stored at `state/template/board.json` under
-`SUNAGENT_ROOT`, separate from any other domain app's board.
+The sample board is stored at `state/board.json` under `SUNAGENT_ROOT`.
 
 ## Make it yours
 

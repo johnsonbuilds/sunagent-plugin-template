@@ -7,7 +7,7 @@ task, resolved through :class:`sunagent_host.sessions.SessionStore` when a
 snapshot is rendered.
 
 Everything is stored in one JSON document under the runtime state directory
-(``state/template/board.json`` under ``SUNAGENT_ROOT``).  The file is small, a single user
+(``state/board.json`` under ``SUNAGENT_ROOT``).  The file is small, a single user
 edits it at a time, and moves need whole-column consistency, so one
 atomic snapshot is simpler and safer than one file per task.
 
