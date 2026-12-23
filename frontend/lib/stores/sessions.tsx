@@ -29,6 +29,8 @@ import { useToast } from "./toast";
 
 const NEW_SESSION_TITLE = "New conversation";
 const DRAFT_KEY_PREFIX = "sunagent-draft:";
+/** Identical messages clicked faster than this are treated as one send. */
+const SEND_DEDUPE_MS = 600;
 
 /** Composer text is kept per conversation so it survives navigation and reload. */
 function readDraft(sessionId: string): string {
@@ -163,10 +165,18 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
   const lastSeqRef = useRef(0);
   const bootedRef = useRef(false);
   const selectionRef = useRef(0);
+  const activeIdRef = useRef<string | null>(null);
+  const sendChainRef = useRef<Promise<void>>(Promise.resolve());
+  const lastSendRef = useRef<
+    { sessionId: string; text: string; at: number } | null
+  >(null);
+  const replacingRef = useRef(false);
   const handleFrameRef = useRef<(frame: Frame) => void>(() => {});
   const recoverStreamRef = useRef<
     (sessionId: string, source: EventSource) => void
   >(() => {});
+
+  activeIdRef.current = activeId;
 
   useEffect(() => {
     if (!config.loaded) return;
@@ -253,6 +263,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     async (sessionId: string): Promise<boolean> => {
       const token = ++selectionRef.current;
       disconnectStream();
+      replacingRef.current = false;
       setActiveId(sessionId);
       lastSeqRef.current = 0;
       setSegments([]);
@@ -455,33 +466,60 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
   );
 
   const send = useCallback(
-    async (text: string) => {
+    (text: string): Promise<void> => {
       const value = text.trim();
-      if (!value || busy || !activeId) return;
+      const sessionId = activeId;
+      if (!value || !sessionId) return Promise.resolve();
 
-      setSegments((list) => [
-        ...list,
-        {
-          id: `local-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-          type: "user",
-          content: value,
-        },
-      ]);
-
-      try {
-        await api(`/api/sessions/${activeId}/messages`, {
-          method: "POST",
-          body: JSON.stringify({ message: value }),
-        });
-        updateBusy(true);
-        setHarnessLocked(true);
-        bumpBoardSync();
-      } catch (error) {
-        updateBusy(false);
-        showToast(errorMessage(error), "error");
+      // A double-click (or Enter repeat) can call send twice before the
+      // draft clears. Identical messages within the window count once.
+      const now = Date.now();
+      const last = lastSendRef.current;
+      if (last && last.sessionId === sessionId && last.text === value
+          && now - last.at < SEND_DEDUPE_MS) {
+        return Promise.resolve();
       }
+      lastSendRef.current = { sessionId, text: value, at: now };
+
+      const task = async () => {
+        if (activeIdRef.current !== sessionId) return;
+        setSegments((list) => [
+          ...list,
+          {
+            id: `local-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            type: "user",
+            content: value,
+          },
+        ]);
+
+        // The server cancels and joins a running turn before starting this
+        // one. Its cancellation frame is ignored until the new run starts.
+        replacingRef.current = true;
+        try {
+          await api(`/api/sessions/${sessionId}/messages`, {
+            method: "POST",
+            body: JSON.stringify({ message: value, replace: true }),
+          });
+          if (activeIdRef.current !== sessionId) return;
+          updateBusy(true);
+          setHarnessLocked(true);
+          bumpBoardSync();
+        } catch (error) {
+          if (activeIdRef.current !== sessionId) return;
+          replacingRef.current = false;
+          lastSendRef.current = null;
+          updateBusy(false);
+          showToast(errorMessage(error), "error");
+        }
+      };
+
+      // Sends are serialized: the next message waits for the previous
+      // request to finish so two replacements never race each other.
+      const next = sendChainRef.current.then(task, task);
+      sendChainRef.current = next.catch(() => {});
+      return next;
     },
-    [activeId, busy, bumpBoardSync, showToast, updateBusy],
+    [activeId, bumpBoardSync, showToast, updateBusy],
   );
 
   const stop = useCallback(async () => {
@@ -504,6 +542,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
 
     switch (frame.type) {
       case "run.started":
+        replacingRef.current = false;
         updateBusy(true);
         setHarnessLocked(true);
         break;
@@ -519,11 +558,23 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
         setSegments((list) => upsertSegment(list, frame.segment));
         break;
       case "run.completed":
-        updateBusy(false);
+        if (!replacingRef.current) updateBusy(false);
         void refreshSessions().catch(() => {});
         bumpBoardSync();
         break;
       case "run.error":
+        if (frame.stage === "cancelled") {
+          // An intentional replace cancels the old turn behind the scenes;
+          // its cancelled frame must not clear the new turn's busy state or
+          // surface as an error.
+          if (replacingRef.current) break;
+          updateBusy(false);
+          setStatus(null);
+          void refreshSessions().catch(() => {});
+          bumpBoardSync();
+          break;
+        }
+        replacingRef.current = false;
         updateBusy(false);
         setStatus({ label: "statusError", kind: "error" });
         showToast(frame.error || t("runFailed"), "error");

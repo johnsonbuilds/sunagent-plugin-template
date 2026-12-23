@@ -88,10 +88,15 @@ export default function Composer({
 
   const submit = () => {
     const text = draft.trim();
-    if (!text || busy || !activeId) return;
+    if (!text || !activeId) return;
     setDraft("");
     void send(text);
   };
+
+  // While a turn is running, the same button is Stop when the box is empty
+  // and Send once there is text to replace the run with.
+  const hasText = Boolean(draft.trim());
+  const showStop = busy && !hasText;
 
   return (
     <div className="composer-wrap">
@@ -118,6 +123,7 @@ export default function Composer({
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
+              if (event.repeat) return;
               event.preventDefault();
               submit();
             }
@@ -252,13 +258,13 @@ export default function Composer({
               </button>
             ) : null}
             <button
-              className={`send-btn${busy ? " stop" : ""}`}
+              className={`send-btn${showStop ? " stop" : ""}`}
               id="btnSend"
-              title={busy ? t("stop") : t("send")}
-              aria-label={busy ? t("stop") : t("send")}
-              onClick={busy ? () => void stop() : submit}
+              title={showStop ? t("stop") : t("send")}
+              aria-label={showStop ? t("stop") : t("send")}
+              onClick={showStop ? () => void stop() : submit}
             >
-              {busy ? <StopIcon /> : <SendIcon />}
+              {showStop ? <StopIcon /> : <SendIcon />}
             </button>
           </div>
         </div>
