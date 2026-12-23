@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     # The engine plus the generic host.  Never copy sessions.py / turns.py
     # into this project: the host is a dependency, not a fork.
-    "sunagent[host]>=3.6.2,<4.0.0",
+    "sunagent[host]>=3.6.4,<4.0.0",
 ]
 
 # Installing this package is the whole registration step: the runtime
@@ -39,6 +39,6 @@ dev = [
 
 # Local development: the sibling checkout, editable.
 # CI pins the released runtime instead:
-#   sunagent = { git = "https://github.com/johnsonbuilds/sunagent", tag = "v3.6.2" }
+#   sunagent = { git = "https://github.com/johnsonbuilds/sunagent", tag = "v3.6.4" }
 [tool.uv.sources]
 sunagent = { path = "../sunagent", editable = true }
