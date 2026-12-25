@@ -12,6 +12,14 @@ The scaffold ships the current console UI plus a sample task board, so
 `./run.sh start` serves a usable app from the first run.  Copy it, replace the
 example tool/harness/skill with your domain's, and change the frontend.
 
+The design contracts live in `docs/`:
+
+- [`docs/plugin-architecture.md`](docs/plugin-architecture.md): how to package
+  the domain as a `sunagent.plugins` entry-point plugin (tools, harnesses,
+  skills), the plugin API surface and file-asset boundaries.
+- [`docs/host-contract.md`](docs/host-contract.md): the stable host commands,
+  event frames, session record, auth and lifecycle hooks a domain app consumes.
+
 ```
 your-app/
   pyproject.toml                 # sunagent[host] + plugin entry point
@@ -28,6 +36,7 @@ your-app/
       frontend.py                # serve the static Next.js export
       routers.py                 # sample: board + restart routes
   frontend/                      # the console UI (Next.js static export)
+  docs/                          # plugin + host contracts
   run.sh
   tests/
 ```
@@ -66,8 +75,14 @@ The sample board is stored at `state/board.json` under `SUNAGENT_ROOT`.
 2. Rename `sunagent_plugin_template` (import path), `sunagent-plugin-template`
    (distribution, script and frontend package name) and the `template`
    entry-point name in `pyproject.toml`.
-3. Replace `plugin.py`'s example tool with your domain tools.
+3. Replace `plugin.py`'s example tool with your domain tools. Keep the
+   plugin identity (`name`, `api_version = PLUGIN_API_VERSION`) and the three
+   contribution methods (`tool_specs`, `harness_dirs`, `skills_dirs`); the
+   `sunagent.plugins` entry point in `pyproject.toml` is what makes the
+   installed package discoverable.
 4. Replace `harnesses/template-v1.yaml` and `skills/example/`, or delete them.
+   Add your plugin tool name to the harness `tools.enabled` list and your skill
+   name to `skills` if the harness should use them.
 5. Replace `create_domain_router()` in `app.py` with your domain commands.
 6. Change `frontend/` — the routes live in `frontend/lib/routes.ts`, the pages
    in `frontend/views/`, and the shell in `frontend/components/shell/`.
@@ -105,7 +120,9 @@ mount_frontend(app, "...")
 
 The host's own commands — `/api/sessions*`, `/api/observation*`,
 `/api/workspace*`, `/api/version`, `/api/health`, `/api/config` — are already
-mounted. See `sunagent/docs/host-contract.md` for the stable contract.
+mounted.  See [`docs/host-contract.md`](docs/host-contract.md) for the stable
+host contract and [`docs/plugin-architecture.md`](docs/plugin-architecture.md)
+for the plugin contract.
 
 ## API-only or native UI
 
